@@ -25,19 +25,21 @@ class TestAppRoot(unittest.TestCase):
         self.assertTrue((root / "watchlist.json").is_file())
 
     def test_frozen_with_meipass_uses_it(self):
+        bundle_dir = Path(r"C:\fake\bundle") if sys.platform == "win32" else Path("/tmp/fake/bundle")
         with patch.object(sys, "frozen", True, create=True), \
-             patch.object(sys, "_MEIPASS", r"C:\fake\bundle", create=True):
-            self.assertEqual(appdirs.app_root(), Path(r"C:\fake\bundle").resolve())
+             patch.object(sys, "_MEIPASS", str(bundle_dir), create=True):
+            self.assertEqual(appdirs.app_root(), bundle_dir.resolve())
 
     def test_frozen_without_meipass_falls_back_to_the_executable_dir(self):
         """Onedir builds without _MEIPASS set (defensive fallback; real
         PyInstaller sets _MEIPASS in both onefile and onedir modes, but
         nothing here should assume that forever)."""
+        exe_dir = Path(r"C:\Program Files\AISignal") if sys.platform == "win32" else Path("/opt/AISignal")
         with patch.object(sys, "frozen", True, create=True), \
-             patch.object(sys, "executable", r"C:\Program Files\AISignal\AISignal.exe"):
+             patch.object(sys, "executable", str(exe_dir / "AISignal.exe")):
             self.assertEqual(
                 appdirs.app_root(),
-                Path(r"C:\Program Files\AISignal").resolve(),
+                exe_dir.resolve(),
             )
 
 
