@@ -15,16 +15,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  build-and-publish:
     if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    outputs:
-      pages_artifact: github-pages-${{ github.run_attempt }}
     permissions:
       contents: read
       actions: read
-      pages: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -32,7 +29,6 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/configure-pages@v5
       - name: Test the app
         run: |
           python -m unittest discover -s tests
@@ -51,8 +47,14 @@ jobs:
               gh run download "$previous_run" --name ai-signal-history --dir pages-state
             fi
           fi
+          if [ ! -f pages-state/briefing.json ]; then
+            git fetch --depth=1 https://github.com/"$GITHUB_REPOSITORY".git gh-pages:refs/remotes/origin/gh-pages || true
+            git show origin/gh-pages:data/briefing.json > pages-state/briefing.json 2>/dev/null || rm -f pages-state/briefing.json
+          fi
       - name: Build the public briefing
-        run: python tools/build_pages.py --output _site --previous pages-state/briefing.json
+        run: |
+          python tools/build_pages.py --output _site --previous pages-state/briefing.json
+          touch _site/.nojekyll
       - name: Save the rolling archive for the next run
         uses: actions/upload-artifact@v7
         with:
@@ -61,23 +63,38 @@ jobs:
           retention-days: 15
           if-no-files-found: error
           overwrite: true
-      - uses: actions/upload-pages-artifact@v4
-        with:
-          name: github-pages-${{ github.run_attempt }}
-          path: _site
+      - name: Publish static build to gh-pages branch
+        env:
+          PAGES_DEPLOY_KEY: ${{ secrets.PAGES_DEPLOY_KEY }}
+        run: |
+          if [ -z "$PAGES_DEPLOY_KEY" ]; then
+            echo "Missing PAGES_DEPLOY_KEY secret (repository-scoped SSH deploy key with write access)." >&2
+            exit 1
+          fi
+          key_file="$RUNNER_TEMP/pages_deploy_key"
+          trap 'rm -f "$key_file"' EXIT
+          printf '%s\n' "$PAGES_DEPLOY_KEY" > "$key_file"
+          chmod 600 "$key_file"
+          export GIT_SSH_COMMAND="ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
 
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
-        with:
-          artifact_name: ${{ needs.build.outputs.pages_artifact }}
+          stage_dir="$RUNNER_TEMP/gh-pages-work"
+          rm -rf "$stage_dir"
+          if git ls-remote --exit-code --heads "git@github.com:$GITHUB_REPOSITORY.git" gh-pages >/dev/null 2>&1; then
+            git clone --depth=1 --branch gh-pages --single-branch "git@github.com:$GITHUB_REPOSITORY.git" "$stage_dir"
+            find "$stage_dir" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          else
+            git init "$stage_dir"
+            git -C "$stage_dir" checkout --orphan gh-pages
+            git -C "$stage_dir" remote add origin "git@github.com:$GITHUB_REPOSITORY.git"
+          fi
+
+          cp -a _site/. "$stage_dir"/
+          git -C "$stage_dir" config user.name "github-actions[bot]"
+          git -C "$stage_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$stage_dir" add -A
+          if ! git -C "$stage_dir" diff --cached --quiet; then
+            git -C "$stage_dir" commit -m "Publish AI Signal static build (${GITHUB_SHA::7})"
+            git -C "$stage_dir" push origin gh-pages
+          else
+            echo "No changes to publish to gh-pages."
+          fi
